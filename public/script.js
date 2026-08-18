@@ -10274,6 +10274,23 @@ function initCharacterSearch() {
 
 // MARK: DOM Handlers Start
 jQuery(async function () {
+    // Swap in the default placeholder when a character avatar or thumbnail image
+    // fails to load, so a failed request does not leave a broken-image icon.
+    // Image error events do not bubble, so the listener runs in the capture phase.
+    document.addEventListener('error', function (event) {
+        const target = event.target;
+        if (!(target instanceof HTMLImageElement) || target.dataset.avatarFallback) {
+            return;
+        }
+        const isThumbnail = target.src.includes('/thumbnail?');
+        const isAvatar = target.closest('.avatar') !== null;
+        if (!isThumbnail && !isAvatar) {
+            return;
+        }
+        target.dataset.avatarFallback = 'true';
+        target.src = default_avatar;
+    }, true);
+
     setTimeout(function () {
         $('#groupControlsToggle').trigger('click');
         $('#groupCurrentMemberListToggle .inline-drawer-icon').trigger('click');

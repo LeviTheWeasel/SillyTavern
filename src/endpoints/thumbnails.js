@@ -9,6 +9,9 @@ import { Jimp, JimpMime } from '../jimp.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { getConfigValue, invalidateFirefoxCache } from '../util.js';
+import { serverDirectory } from '../server-directory.js';
+
+const placeholderThumbnail = path.join(serverDirectory, 'public', 'img', 'ai4.png');
 
 const thumbnailsEnabled = !!getConfigValue('thumbnails.enabled', true, 'boolean');
 const quality = Math.min(100, Math.max(1, parseInt(getConfigValue('thumbnails.quality', 95, 'number'))));
@@ -183,6 +186,34 @@ export async function ensureThumbnailCache(directoriesList) {
     }
 }
 
+/**
+ * Sends a placeholder image when the requested thumbnail is not available.
+ * Tries the original image first, then the bundled placeholder, so the client
+ * shows an image instead of a broken-image icon.
+ * @param {import('express').Request} request Express request
+ * @param {import('express').Response} response Express response
+ * @param {ThumbnailType} type Thumbnail type
+ * @param {string} file Name of the file
+ * @returns {Promise<void>} Promise that resolves when the response is sent
+ */
+async function sendThumbnailFallback(request, response, type, file) {
+    const originalFolder = getOriginalFolder(request.user.directories, type);
+    const pathToOriginalFile = originalFolder ? path.join(originalFolder, file) : '';
+    const useOriginal = pathToOriginalFile && fs.existsSync(pathToOriginalFile);
+    const fallbackPath = useOriginal ? pathToOriginalFile : placeholderThumbnail;
+
+    console.warn(`Thumbnail miss for type "${type}" file "${file}". Serving ${useOriginal ? 'original' : 'placeholder'}.`);
+
+    if (!fs.existsSync(fallbackPath)) {
+        return response.sendStatus(404);
+    }
+
+    const contentType = mime.lookup(fallbackPath) || 'image/png';
+    const buffer = await fsPromises.readFile(fallbackPath);
+    response.setHeader('Content-Type', contentType);
+    response.send(buffer);
+}
+
 export const router = express.Router();
 
 // Important: This route must be mounted as '/thumbnail'. It is used in the client code and saved to chat files.
@@ -217,7 +248,7 @@ router.get('/', async function (request, response) {
 
             const pathToOriginalFile = path.join(folder, file);
             if (!fs.existsSync(pathToOriginalFile)) {
-                return response.sendStatus(404);
+                return sendThumbnailFallback(request, response, type, file);
             }
             const contentType = mime.lookup(pathToOriginalFile) || 'image/png';
             const originalFile = await fsPromises.readFile(pathToOriginalFile);
@@ -230,12 +261,8 @@ router.get('/', async function (request, response) {
 
         const pathToCachedFile = await generateThumbnail(request.user.directories, type, file);
 
-        if (!pathToCachedFile) {
-            return response.sendStatus(404);
-        }
-
-        if (!fs.existsSync(pathToCachedFile)) {
-            return response.sendStatus(404);
+        if (!pathToCachedFile || !fs.existsSync(pathToCachedFile)) {
+            return sendThumbnailFallback(request, response, type, file);
         }
 
         const contentType = mime.lookup(pathToCachedFile) || 'image/jpeg';
