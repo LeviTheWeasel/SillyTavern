@@ -3541,6 +3541,7 @@ class StreamingProcessor {
         catch (err) {
             // in the case of a self-inflicted abort, we have already cleaned up
             if (!this.isFinished) {
+                showTimeoutError(err);
                 console.error(err);
                 this.onErrorStreaming();
             }
@@ -5066,7 +5067,12 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
      * @throws {Error} Throws an error if the response data contains an error message
      */
     async function onSuccess(data) {
-        if (!data) return;
+        // A stalled stream can exit without a result. Release the UI so the composer stays usable.
+        if (!data) {
+            unblockGeneration(type);
+            streamingProcessor = null;
+            return;
+        }
 
         if (data?.fromStream) {
             return data;
@@ -5197,6 +5203,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
      * @throws {Error|object} Re-throws the exception
      */
     function onError(exception) {
+        showTimeoutError(exception);
         // if the response JSON was thrown (novel|textgenerationwebui|kobold), show the error message
         if (typeof exception?.error?.message === 'string') {
             toastr.error(exception.error.message, t`Text generation error`, { timeOut: 10000, extendedTimeOut: 20000 });
@@ -5672,6 +5679,34 @@ function setInContextMessages(msgInContextCount, type) {
  */
 
 /**
+ * Composes a request timeout into an abort signal. The timeout is set by
+ * `power_user.request_timeout` in seconds and is disabled when zero. A stalled
+ * request then aborts on its own instead of hanging until the user reloads.
+ * @param {AbortSignal} signal Base abort signal
+ * @returns {AbortSignal} Signal that also aborts when the timeout elapses
+ */
+export function withRequestTimeout(signal) {
+    const seconds = Number(power_user.request_timeout);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+        return signal;
+    }
+    if (typeof AbortSignal.any !== 'function' || typeof AbortSignal.timeout !== 'function') {
+        return signal;
+    }
+    return AbortSignal.any([signal, AbortSignal.timeout(seconds * 1000)]);
+}
+
+/**
+ * Shows a timeout notification when the given error is a request timeout.
+ * @param {any} error Error to inspect
+ */
+function showTimeoutError(error) {
+    if (error?.name === 'TimeoutError') {
+        toastr.error(t`The API did not respond in time.`, t`Generation timed out`, { preventDuplicates: true });
+    }
+}
+
+/**
  * Sends a non-streaming request to the API.
  * @param {string} type Generation type
  * @param {object} data Generation data
@@ -5680,12 +5715,14 @@ function setInContextMessages(msgInContextCount, type) {
  * @throws {Error|object}
  */
 export async function sendGenerationRequest(type, data, options = {}) {
+    const signal = withRequestTimeout(abortController.signal);
+
     if (main_api === 'openai') {
-        return await sendOpenAIRequest(type, data.prompt, abortController.signal, options);
+        return await sendOpenAIRequest(type, data.prompt, signal, options);
     }
 
     if (main_api === 'koboldhorde') {
-        return await generateHorde(data.prompt, data, abortController.signal, true);
+        return await generateHorde(data.prompt, data, signal, true);
     }
 
     const response = await fetch(getGenerateUrl(main_api), {
@@ -5693,7 +5730,7 @@ export async function sendGenerationRequest(type, data, options = {}) {
         headers: getRequestHeaders(),
         cache: 'no-cache',
         body: JSON.stringify(data),
-        signal: abortController.signal,
+        signal,
     });
 
     if (!response.ok) {
@@ -5715,15 +5752,17 @@ export async function sendStreamingRequest(type, data, options = {}) {
         throw new Error('Generation was aborted.');
     }
 
+    const signal = withRequestTimeout(streamingProcessor.abortController.signal);
+
     switch (main_api) {
         case 'openai':
-            return await sendOpenAIRequest(type, data.prompt, streamingProcessor.abortController.signal, options);
+            return await sendOpenAIRequest(type, data.prompt, signal, options);
         case 'textgenerationwebui':
-            return await generateTextGenWithStreaming(data, streamingProcessor.abortController.signal);
+            return await generateTextGenWithStreaming(data, signal);
         case 'novel':
-            return await generateNovelWithStreaming(data, streamingProcessor.abortController.signal);
+            return await generateNovelWithStreaming(data, signal);
         case 'kobold':
-            return await generateKoboldWithStreaming(data, streamingProcessor.abortController.signal);
+            return await generateKoboldWithStreaming(data, signal);
         default:
             throw new Error('Streaming is enabled, but the current API does not support streaming.');
     }
