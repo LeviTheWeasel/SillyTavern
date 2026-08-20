@@ -138,6 +138,7 @@ export const power_user = {
     markdown_escape_strings: '',
     chat_truncation: 100,
     streaming_fps: 30,
+    request_timeout: 0,
     smooth_streaming: false,
     smooth_streaming_speed: 50,
     stream_fade_in: false,
@@ -1743,6 +1744,9 @@ export async function loadPowerUserSettings(settings, data) {
 
     $('#streaming_fps').val(power_user.streaming_fps);
     $('#streaming_fps_counter').val(power_user.streaming_fps);
+
+    $('#request_timeout').val(power_user.request_timeout);
+    $('#request_timeout_counter').val(power_user.request_timeout);
 
     $('#smooth_streaming').prop('checked', power_user.smooth_streaming);
     $('#smooth_streaming_speed').val(power_user.smooth_streaming_speed);
@@ -3542,6 +3546,12 @@ jQuery(() => {
     $('#streaming_fps').on('input', function () {
         power_user.streaming_fps = Number($('#streaming_fps').val());
         $('#streaming_fps_counter').val(power_user.streaming_fps);
+        saveSettingsDebounced();
+    });
+
+    $('#request_timeout').on('input', function () {
+        power_user.request_timeout = Number($('#request_timeout').val());
+        $('#request_timeout_counter').val(power_user.request_timeout);
         saveSettingsDebounced();
     });
 
