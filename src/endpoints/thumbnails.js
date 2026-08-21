@@ -114,7 +114,7 @@ async function generateThumbnail(directories, type, file) {
         const originalStat = fs.statSync(pathToOriginalFile);
         const cachedStat = fs.statSync(pathToCachedFile);
 
-        if (originalStat.mtimeMs > cachedStat.ctimeMs) {
+        if (originalStat.mtimeMs > cachedStat.mtimeMs) {
             //console.warn('Original file changed. Regenerating thumbnail...');
             shouldRegenerate = true;
         }
@@ -183,6 +183,37 @@ export async function ensureThumbnailCache(directoriesList) {
     }
 }
 
+/**
+ * Sends the original image as the response.
+ * @param {import('../users.js').UserDirectoryList} directories User directories
+ * @param {ThumbnailType} type Thumbnail type
+ * @param {string} file Name of the file
+ * @param {import('express').Request} request Express request
+ * @param {import('express').Response} response Express response
+ * @returns {Promise<boolean>} True if the original image was sent
+ */
+async function sendOriginalImage(directories, type, file, request, response) {
+    const folder = getOriginalFolder(directories, type);
+
+    if (folder === undefined) {
+        return false;
+    }
+
+    const pathToOriginalFile = path.join(folder, file);
+    if (!fs.existsSync(pathToOriginalFile)) {
+        return false;
+    }
+
+    const contentType = mime.lookup(pathToOriginalFile) || 'image/png';
+    const originalFile = await fsPromises.readFile(pathToOriginalFile);
+    response.setHeader('Content-Type', contentType);
+
+    invalidateFirefoxCache(pathToOriginalFile, request, response);
+
+    response.send(originalFile);
+    return true;
+}
+
 export const router = express.Router();
 
 // Important: This route must be mounted as '/thumbnail'. It is used in the client code and saved to chat files.
@@ -209,32 +240,19 @@ router.get('/', async function (request, response) {
         }
 
         if (!thumbnailsEnabled) {
-            const folder = getOriginalFolder(request.user.directories, type);
-
-            if (folder === undefined) {
-                return response.sendStatus(400);
+            if (await sendOriginalImage(request.user.directories, type, file, request, response)) {
+                return;
             }
-
-            const pathToOriginalFile = path.join(folder, file);
-            if (!fs.existsSync(pathToOriginalFile)) {
-                return response.sendStatus(404);
-            }
-            const contentType = mime.lookup(pathToOriginalFile) || 'image/png';
-            const originalFile = await fsPromises.readFile(pathToOriginalFile);
-            response.setHeader('Content-Type', contentType);
-
-            invalidateFirefoxCache(pathToOriginalFile, request, response);
-
-            return response.send(originalFile);
+            return response.sendStatus(404);
         }
 
         const pathToCachedFile = await generateThumbnail(request.user.directories, type, file);
 
-        if (!pathToCachedFile) {
-            return response.sendStatus(404);
-        }
-
-        if (!fs.existsSync(pathToCachedFile)) {
+        if (!pathToCachedFile || !fs.existsSync(pathToCachedFile)) {
+            // Thumbnail generation failed. Fall back to the original image.
+            if (await sendOriginalImage(request.user.directories, type, file, request, response)) {
+                return;
+            }
             return response.sendStatus(404);
         }
 
