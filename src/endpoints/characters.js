@@ -1035,12 +1035,14 @@ router.post('/create', getFileNameValidationFunction('file_name'), async functio
 
         if (!request.file) {
             await writeCharacterData(DEFAULT_AVATAR_PATH, char, internalName, request);
+            invalidateThumbnail(request.user.directories, 'avatar', avatarName);
             return response.send(avatarName);
         } else {
             const crop = tryParse(request.query.crop);
             const uploadPath = path.join(request.file.destination, request.file.filename);
             await writeCharacterData(uploadPath, char, internalName, request, crop);
             fs.unlinkSync(uploadPath);
+            invalidateThumbnail(request.user.directories, 'avatar', avatarName);
             return response.send(avatarName);
         }
     } catch (err) {
